@@ -1,3 +1,4 @@
+import itertools
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -12,35 +13,61 @@ from mpl_toolkits.mplot3d import Axes3D
 
 
 # =====================================================
+# USER SETTINGS
+# =====================================================
+
+CSV_FILE = "3d test_data.csv"
+TARGET_COLUMN = "y"
+
+XI = 0.01
+GRID_SIZE = 100
+
+# =====================================================
 # LOAD DATA
 # =====================================================
 
-CSV_FILE = "2d test_data.csv"
-
 df = pd.read_csv(CSV_FILE)
 
-X = df[["x1", "x2"]].values
-y = df["y"].values
+feature_columns = [
+    c for c in df.columns
+    if c != TARGET_COLUMN
+]
 
-print(f"\nLoaded {len(X)} samples")
+X = df[feature_columns].values
+y = df[TARGET_COLUMN].values
+
+n_dims = X.shape[1]
+
+print()
+print("===================================")
+print(" Bayesian Optimisation")
+print("===================================")
+print()
+
+print("Detected variables:")
+for c in feature_columns:
+    print("  ", c)
+
+print()
+print(f"Dimensions : {n_dims}")
+print(f"Samples    : {len(X)}")
 
 
 # =====================================================
-# OPTIONAL TARGET SCALING
+# OPTIONAL TARGET TRANSFORMATION
 # =====================================================
 
-# Uncomment if objective values span many orders
-# of magnitude and GP fitting becomes unstable.
+# Uncomment if necessary
 
 # y = np.sign(y) * np.log10(np.abs(y) + 1e-300)
 
 
 # =====================================================
-# FIT GP MODEL
+# GP MODEL
 # =====================================================
 
 kernel = Matern(
-    length_scale=[0.2, 0.2],
+    length_scale=np.ones(n_dims),
     length_scale_bounds=(1e-3, 10),
     nu=2.5
 )
@@ -60,6 +87,24 @@ print(gp.kernel_)
 
 
 # =====================================================
+# FEATURE IMPORTANCE
+# =====================================================
+
+print("\nVariable Sensitivity")
+print("--------------------")
+
+length_scales = gp.kernel_.length_scale
+
+for name, ls in zip(
+        feature_columns,
+        length_scales):
+
+    print(
+        f"{name:20s} {ls:10.5f}"
+    )
+
+
+# =====================================================
 # EXPECTED IMPROVEMENT
 # =====================================================
 
@@ -67,7 +112,7 @@ def expected_improvement(
         x,
         gp,
         y_best,
-        xi=0.01):
+        xi=XI):
 
     x = np.asarray(x).reshape(1, -1)
 
@@ -91,19 +136,45 @@ def expected_improvement(
         + sigma * norm.pdf(z)
     )
 
-    return max(ei, 0.0)
+    return max(0.0, ei)
 
 
 # =====================================================
-# OPTIMISE ACQUISITION FUNCTION
+# SEARCH BOUNDS
+# =====================================================
+
+bounds = []
+
+for d in range(n_dims):
+
+    low = X[:, d].min()
+    high = X[:, d].max()
+
+    span = high - low
+
+    bounds.append(
+        (
+            low - 0.10 * span,
+            high + 0.10 * span
+        )
+    )
+
+print("\nSearch Bounds")
+
+for name, b in zip(
+        feature_columns,
+        bounds):
+
+    print(
+        f"{name:20s} {b[0]:.4f}  ->  {b[1]:.4f}"
+    )
+
+
+# =====================================================
+# ACQUISITION OPTIMISATION
 # =====================================================
 
 y_best = np.max(y)
-
-bounds = [
-    (0.0, 1.0),
-    (0.0, 1.0)
-]
 
 
 def acquisition_objective(x):
@@ -111,8 +182,7 @@ def acquisition_objective(x):
     return -expected_improvement(
         x,
         gp,
-        y_best,
-        xi=0.01
+        y_best
     )
 
 
@@ -125,309 +195,25 @@ result = differential_evolution(
 
 x_next = result.x
 
-print("\nSuggested next sample")
-print(f"x1 = {x_next[0]:.6f}")
-print(f"x2 = {x_next[1]:.6f}")
+print("\nSuggested Next Experiment")
+print("-------------------------")
 
+for name, value in zip(
+        feature_columns,
+        x_next):
 
-# =====================================================
-# CREATE EVALUATION GRID
-# =====================================================
-
-grid_size = 150
-
-x1 = np.linspace(0, 1, grid_size)
-x2 = np.linspace(0, 1, grid_size)
-
-X1, X2 = np.meshgrid(
-    x1,
-    x2
-)
-
-grid_points = np.column_stack(
-    [
-        X1.ravel(),
-        X2.ravel()
-    ]
-)
-
-
-# =====================================================
-# GP PREDICTIONS
-# =====================================================
-
-mu, sigma = gp.predict(
-    grid_points,
-    return_std=True
-)
-
-MU = mu.reshape(grid_size, grid_size)
-SIGMA = sigma.reshape(grid_size, grid_size)
-
-
-# =====================================================
-# EI SURFACE
-# =====================================================
-
-EI = np.zeros(len(grid_points))
-
-for i, point in enumerate(grid_points):
-
-    EI[i] = expected_improvement(
-        point,
-        gp,
-        y_best,
-        xi=0.01
+    print(
+        f"{name:20s} {value:.6f}"
     )
 
-EI = EI.reshape(
-    grid_size,
-    grid_size
-)
-
-ei_next = expected_improvement(
-    x_next,
-    gp,
-    y_best
-)
-
 
 # =====================================================
-# 2D PLOTS
-# =====================================================
-
-fig, ax = plt.subplots(
-    1,
-    3,
-    figsize=(18, 6)
-)
-
-# Posterior Mean
-c1 = ax[0].contourf(
-    X1,
-    X2,
-    MU,
-    levels=30,
-    cmap='viridis'
-)
-
-ax[0].scatter(
-    X[:,0],
-    X[:,1],
-    c='white',
-    edgecolors='black'
-)
-
-ax[0].plot(
-    x_next[0],
-    x_next[1],
-    'r*',
-    markersize=15
-)
-
-ax[0].set_title("Posterior Mean")
-ax[0].set_xlabel("x1")
-ax[0].set_ylabel("x2")
-
-fig.colorbar(c1, ax=ax[0])
-
-
-# Posterior Uncertainty
-c2 = ax[1].contourf(
-    X1,
-    X2,
-    SIGMA,
-    levels=30,
-    cmap='plasma'
-)
-
-ax[1].scatter(
-    X[:,0],
-    X[:,1],
-    c='white',
-    edgecolors='black'
-)
-
-ax[1].plot(
-    x_next[0],
-    x_next[1],
-    'c*',
-    markersize=15
-)
-
-ax[1].set_title("Posterior Uncertainty")
-ax[1].set_xlabel("x1")
-ax[1].set_ylabel("x2")
-
-fig.colorbar(c2, ax=ax[1])
-
-
-# Expected Improvement
-c3 = ax[2].contourf(
-    X1,
-    X2,
-    EI,
-    levels=30,
-    cmap='inferno'
-)
-
-ax[2].scatter(
-    X[:,0],
-    X[:,1],
-    c='cyan',
-    edgecolors='black'
-)
-
-ax[2].plot(
-    x_next[0],
-    x_next[1],
-    'w*',
-    markersize=15
-)
-
-ax[2].set_title("Expected Improvement")
-ax[2].set_xlabel("x1")
-ax[2].set_ylabel("x2")
-
-fig.colorbar(c3, ax=ax[2])
-
-plt.tight_layout()
-
-
-# =====================================================
-# 3D PLOTS
-# =====================================================
-
-fig = plt.figure(
-    figsize=(21, 7)
-)
-
-# -----------------------------------------------------
-# Posterior Mean
-# -----------------------------------------------------
-
-ax1 = fig.add_subplot(
-    131,
-    projection='3d'
-)
-
-surf1 = ax1.plot_surface(
-    X1,
-    X2,
-    MU,
-    cmap='viridis',
-    linewidth=0,
-    antialiased=True
-)
-
-ax1.scatter(
-    X[:,0],
-    X[:,1],
-    y,
-    color='red',
-    s=40
-)
-
-ax1.set_title("Posterior Mean")
-ax1.set_xlabel("x1")
-ax1.set_ylabel("x2")
-ax1.set_zlabel("Mean")
-
-fig.colorbar(
-    surf1,
-    ax=ax1,
-    shrink=0.6
-)
-
-# -----------------------------------------------------
-# Posterior Uncertainty
-# -----------------------------------------------------
-
-ax2 = fig.add_subplot(
-    132,
-    projection='3d'
-)
-
-surf2 = ax2.plot_surface(
-    X1,
-    X2,
-    SIGMA,
-    cmap='plasma',
-    linewidth=0,
-    antialiased=True
-)
-
-ax2.scatter(
-    X[:,0],
-    X[:,1],
-    np.zeros(len(X)),
-    color='white',
-    edgecolors='black',
-    s=40
-)
-
-ax2.set_title("Posterior Uncertainty")
-ax2.set_xlabel("x1")
-ax2.set_ylabel("x2")
-ax2.set_zlabel("σ")
-
-fig.colorbar(
-    surf2,
-    ax=ax2,
-    shrink=0.6
-)
-
-# -----------------------------------------------------
-# Expected Improvement
-# -----------------------------------------------------
-
-ax3 = fig.add_subplot(
-    133,
-    projection='3d'
-)
-
-surf3 = ax3.plot_surface(
-    X1,
-    X2,
-    EI,
-    cmap='inferno',
-    linewidth=0,
-    antialiased=True
-)
-
-ax3.scatter(
-    x_next[0],
-    x_next[1],
-    ei_next,
-    color='cyan',
-    marker='*',
-    s=250
-)
-
-ax3.set_title("Expected Improvement")
-ax3.set_xlabel("x1")
-ax3.set_ylabel("x2")
-ax3.set_zlabel("EI")
-
-fig.colorbar(
-    surf3,
-    ax=ax3,
-    shrink=0.6
-)
-
-plt.tight_layout()
-plt.show()
-
-
-# =====================================================
-# SAVE RECOMMENDATION
+# SAVE RESULT
 # =====================================================
 
 recommendation = pd.DataFrame(
-    {
-        "x1": [x_next[0]],
-        "x2": [x_next[1]]
-    }
+    [x_next],
+    columns=feature_columns
 )
 
 recommendation.to_csv(
@@ -435,5 +221,322 @@ recommendation.to_csv(
     index=False
 )
 
-print("\nRecommendation saved to:")
-print("next_sample.csv")
+print("\nSaved next_sample.csv")
+
+
+# =====================================================
+# OPTIMISATION HISTORY
+# =====================================================
+
+plt.figure(figsize=(8, 5))
+
+plt.plot(
+    np.maximum.accumulate(y),
+    linewidth=2
+)
+
+plt.xlabel("Sample Number")
+plt.ylabel("Best Objective")
+plt.title("Optimisation Progress")
+plt.grid(True)
+
+plt.tight_layout()
+plt.show()
+
+
+# =====================================================
+# 2D VISUALISATION
+# =====================================================
+
+if n_dims == 2:
+
+    print("\nGenerating 2D and 3D plots")
+
+    x1 = np.linspace(
+        bounds[0][0],
+        bounds[0][1],
+        GRID_SIZE
+    )
+
+    x2 = np.linspace(
+        bounds[1][0],
+        bounds[1][1],
+        GRID_SIZE
+    )
+
+    X1, X2 = np.meshgrid(
+        x1,
+        x2
+    )
+
+    grid_points = np.column_stack(
+        [
+            X1.ravel(),
+            X2.ravel()
+        ]
+    )
+
+    mu, sigma = gp.predict(
+        grid_points,
+        return_std=True
+    )
+
+    MU = mu.reshape(
+        GRID_SIZE,
+        GRID_SIZE
+    )
+
+    SIGMA = sigma.reshape(
+        GRID_SIZE,
+        GRID_SIZE
+    )
+
+    EI = np.array([
+        expected_improvement(
+            p,
+            gp,
+            y_best
+        )
+        for p in grid_points
+    ]).reshape(
+        GRID_SIZE,
+        GRID_SIZE
+    )
+
+    # -----------------------------------------------
+    # Contours
+    # -----------------------------------------------
+    
+    fig, ax = plt.subplots(
+        1,
+        3,
+        figsize=(18, 6)
+    )
+
+    ax[0].contourf(X1, X2, MU, 30)
+    ax[0].scatter(
+        X[:,0],
+        X[:,1],
+        c="white",
+        edgecolors="black"
+    )
+    ax[0].set_title("Posterior Mean")
+
+    ax[1].contourf(
+        X1,
+        X2,
+        SIGMA,
+        30,
+        cmap="plasma"
+    )
+    ax[1].scatter(
+        X[:,0],
+        X[:,1],
+        c="white",
+        edgecolors="black"
+    )
+    ax[1].set_title("Posterior Uncertainty")
+
+    ax[2].contourf(
+        X1,
+        X2,
+        EI,
+        30,
+        cmap="inferno"
+    )
+    ax[2].scatter(
+        X[:,0],
+        X[:,1],
+        c="cyan",
+        edgecolors="black"
+    )
+    ax[2].set_title("Expected Improvement")
+
+    plt.tight_layout()
+    plt.show()
+
+    # -----------------------------------------------
+    # 3D Surfaces
+    # -----------------------------------------------
+
+    fig = plt.figure(
+        figsize=(21, 7)
+    )
+
+    ax1 = fig.add_subplot(
+        131,
+        projection='3d'
+    )
+
+    ax1.plot_surface(
+        X1,
+        X2,
+        MU,
+        cmap='viridis'
+    )
+
+    ax1.scatter(
+        X[:,0],
+        X[:,1],
+        y,
+        color='red'
+    )
+
+    ax1.set_title(
+        'Posterior Mean'
+    )
+
+    ax2 = fig.add_subplot(
+        132,
+        projection='3d'
+    )
+
+    ax2.plot_surface(
+        X1,
+        X2,
+        SIGMA,
+        cmap='plasma'
+    )
+
+    ax2.set_title(
+        'Posterior Uncertainty'
+    )
+    
+    ax3 = fig.add_subplot(
+        133,
+        projection='3d'
+    )
+
+    ax3.plot_surface(
+        X1,
+        X2,
+        EI,
+        cmap='inferno'
+    )
+
+    ax3.scatter(
+        x_next[0],
+        x_next[1],
+        np.max(EI),
+        color='cyan',
+        s=300,
+        marker='*'
+    )
+
+    ax3.set_title(
+        'Expected Improvement'
+    )
+
+    plt.tight_layout()
+    plt.show()
+
+
+# =====================================================
+# N-DIMENSIONAL VISUALISATION
+# =====================================================
+
+if n_dims >= 3:
+
+    print(
+        "\nGenerating pairwise slices"
+    )
+
+    best_idx = np.argmax(y)
+    x_fixed = X[best_idx].copy()
+
+    pairs = list(
+        itertools.combinations(
+            range(n_dims),
+            2
+        )
+    )
+
+    n_pairs = min(
+        len(pairs),
+        6
+    )
+
+    fig, axes = plt.subplots(
+        n_pairs,
+        2,
+        figsize=(10, 4 * n_pairs)
+    )
+
+    if n_pairs == 1:
+        axes = np.array([axes])
+
+    for row, (i, j) in enumerate(
+            pairs[:n_pairs]):
+
+        xi = np.linspace(
+            bounds[i][0],
+            bounds[i][1],
+            GRID_SIZE
+        )
+
+        xj = np.linspace(
+            bounds[j][0],
+            bounds[j][1],
+            GRID_SIZE
+        )
+        
+        XI, XJ = np.meshgrid(
+            xi,
+            xj
+        )
+
+        xx = np.tile(
+            x_fixed,
+            (XI.size, 1)
+        )
+
+        xx[:, i] = XI.ravel()
+        xx[:, j] = XJ.ravel()
+
+        mu, sigma = gp.predict(
+            xx,
+            return_std=True
+        )
+
+        MU = mu.reshape(
+            GRID_SIZE,
+            GRID_SIZE
+        )
+
+        SIG = sigma.reshape(
+            GRID_SIZE,
+            GRID_SIZE
+        )
+
+        axes[row, 0].contourf(
+            XI,
+            XJ,
+            MU,
+            levels=20
+        )
+
+        axes[row, 0].set_title(
+            f"Mean: "
+            f"{feature_columns[i]} vs "
+            f"{feature_columns[j]}"
+        )        
+
+        axes[row, 1].contourf(
+            XI,
+            XJ,
+            SIG,
+            levels=20,
+            cmap='plasma'
+        )
+
+        axes[row, 1].set_title(
+            f"Uncertainty: "
+            f"{feature_columns[i]} vs "
+            f"{feature_columns[j]}"
+        )
+
+    plt.tight_layout()
+    plt.show()
+
+
+print("\nFinished")
